@@ -1,0 +1,42 @@
+name: Check PS5 Gift Card Restocks (Amazon India)
+
+on:
+  schedule:
+    # Runs every 30 minutes
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+    inputs:
+      lookback_hours:
+        description: 'Lookback window in hours (default: 6)'
+        required: false
+        default: '6'
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: ps5-india-giftcard-monitor
+  cancel-in-progress: false
+
+jobs:
+  check-restocks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Check community feeds for restock reports
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ALERT_ASSIGNEE: ${{ github.repository_owner }}
+          LOOKBACK_HOURS: ${{ github.event.inputs.lookback_hours || '6' }}
+        run: python3 monitor.py
