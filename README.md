@@ -4,7 +4,7 @@
 
 ## איך זה עובד?
 1. כל 30 דקות מופעל ה-Workflow [`.github/workflows/monitor.yml`](.github/workflows/monitor.yml).
-2. הסקריפט [`monitor.py`](monitor.py) בודק פידים פומביים של קהילות גיימינג הודיות (`r/ps5india`, `r/IndianGaming` דרך RSS ו-Arctic Shift API, וכן Google News India RSS) ללא עקיפת מנגנוני CAPTCHA.
+2. הסקריפט [`monitor.py`](monitor.py) בודק פידים פומביים (Google News India RSS, Bing News RSS ו-Arctic Shift API עבור `r/ps5india` ו-`r/indiangaming`) ללא עקיפת מנגנוני CAPTCHA.
 3. אם נמצא דיווח טרי (מה-6 שעות האחרונות) על חזרה למלאי באמזון הודו — הבוט פותח אוטומטית **GitHub Issue** עם תווית `restock-alert` ומתייג אותך, כך שתקבל התראה למייל / אפליקציית GitHub (עם מניעת כפילויות אוטומטית).
 
 ## איך מפעילים בדיקה ידנית או משנים תדירות?

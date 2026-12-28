@@ -30,22 +30,34 @@ HTTP_TIMEOUT_SECONDS = 20
 DEFAULT_LOOKBACK_HOURS = 6
 ISRAEL_TZ = ZoneInfo("Asia/Jerusalem")
 
-SUBREDDITS = ["ps5india", "IndianGaming"]
+SUBREDDITS = ["ps5india", "indiangaming"]
 
 GOOGLE_NEWS_RSS_FEEDS = [
     (
-        "Google News IN",
+        "Google News IN (PlayStation)",
         "https://news.google.com/rss/search?q="
         + urllib.parse.quote("PlayStation gift card Amazon India")
+        + "&hl=en-IN&gl=IN&ceid=IN:en",
+    ),
+    (
+        "Google News IN (PSN)",
+        "https://news.google.com/rss/search?q="
+        + urllib.parse.quote("PSN gift card Amazon India")
         + "&hl=en-IN&gl=IN&ceid=IN:en",
     ),
 ]
 
 BING_NEWS_RSS_FEEDS = [
     (
-        "Bing News",
+        "Bing News (PlayStation)",
         "https://www.bing.com/news/search?q="
         + urllib.parse.quote("PlayStation gift card Amazon India")
+        + "&format=rss",
+    ),
+    (
+        "Bing News (PSN)",
+        "https://www.bing.com/news/search?q="
+        + urllib.parse.quote("PSN gift card Amazon India")
         + "&format=rss",
     ),
 ]
@@ -298,13 +310,6 @@ def collect_items(now: datetime) -> tuple[list[FeedItem], int, int]:
 
     fetchers = []
     for sub in SUBREDDITS:
-        fetchers.append(
-            (
-                f"r/{sub} (PullPush)",
-                f"https://api.pullpush.io/reddit/search/submission/?subreddit={sub}&size=25&after={after_ts}",
-                fetch_reddit_archive_json,
-            )
-        )
         fetchers.append(
             (
                 f"r/{sub} (Arctic Shift)",
