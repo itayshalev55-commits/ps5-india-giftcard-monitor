@@ -23,33 +23,30 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-USER_AGENT = "ps5-india-giftcard-monitor/1.0 (+https://github.com/itayshalev55-commits/ps5-india-giftcard-monitor)"
+import time
+
+USER_AGENT = "ps5-india-giftcard-monitor/1.1 (+https://github.com/itayshalev55-commits/ps5-india-giftcard-monitor)"
 HTTP_TIMEOUT_SECONDS = 20
 DEFAULT_LOOKBACK_HOURS = 6
 ISRAEL_TZ = ZoneInfo("Asia/Jerusalem")
 
-REDDIT_RSS_FEEDS = [
-    ("r/ps5india (RSS)", "https://www.reddit.com/r/ps5india/new/.rss?limit=25"),
-    ("r/IndianGaming (RSS)", "https://www.reddit.com/r/IndianGaming/new/.rss?limit=25"),
-]
-
-ARCTIC_SHIFT_FEEDS = [
-    (
-        "r/ps5india (Arctic Shift)",
-        "https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=ps5india&limit=25&sort=desc",
-    ),
-    (
-        "r/IndianGaming (Arctic Shift)",
-        "https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=IndianGaming&limit=25&sort=desc",
-    ),
-]
+SUBREDDITS = ["ps5india", "IndianGaming"]
 
 GOOGLE_NEWS_RSS_FEEDS = [
     (
         "Google News IN",
         "https://news.google.com/rss/search?q="
-        + urllib.parse.quote('"PlayStation" "gift card" "Amazon" India when:1d')
+        + urllib.parse.quote("PlayStation gift card Amazon India")
         + "&hl=en-IN&gl=IN&ceid=IN:en",
+    ),
+]
+
+BING_NEWS_RSS_FEEDS = [
+    (
+        "Bing News",
+        "https://www.bing.com/news/search?q="
+        + urllib.parse.quote("PlayStation gift card Amazon India")
+        + "&format=rss",
     ),
 ]
 
@@ -180,23 +177,37 @@ def is_restock_alert(title: str, body: str = "") -> bool:
     return True
 
 
-def http_get_text(url: str, extra_headers: dict[str, str] | None = None) -> str:
+def http_get_text(
+    url: str, extra_headers: dict[str, str] | None = None, retries: int = 2
+) -> str:
     headers = {"User-Agent": USER_AGENT, "Accept": "*/*"}
     if extra_headers:
         headers.update(extra_headers)
-    req = urllib.request.Request(url, headers=headers, method="GET")
-    with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SECONDS) as resp:
-        return resp.read().decode("utf-8", errors="replace")
-
-
-def parse_iso_datetime(value: str) -> datetime | None:
-    if not value:
-        return None
-    try:
-        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-    except ValueError:
-        return None
+    last_err: Exception | None = None
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(url, headers=headers, method="GET")
+            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SECONDS) as resp:
+                return resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")[:200].strip()
+            except Exception:  # noqa: BLE001
+                pass
+            last_err = RuntimeError(f"HTTP {exc.code} {exc.reason}: {err_body}")
+            if exc.code >= 500 and attempt + 1 < retries:
+                time.sleep(2)
+                continue
+            raise last_err from exc
+        except Exception as exc:  # noqa: BLE001
+            last_err = exc
+            if attempt + 1 < retries:
+                time.sleep(2)
+                continue
+            raise
+    assert last_err is not None
+    raise last_err
 
 
 def parse_rfc2822_datetime(value: str) -> datetime | None:
@@ -209,49 +220,7 @@ def parse_rfc2822_datetime(value: str) -> datetime | None:
         return None
 
 
-def fetch_reddit_rss(source_name: str, url: str) -> list[FeedItem]:
-    xml_text = http_get_text(url, {"Accept": "application/atom+xml, application/xml, text/xml"})
-    root = ET.fromstring(xml_text)
-    ns = {"atom": "http://www.w3.org/2005/Atom"}
-    items: list[FeedItem] = []
-
-    for entry in root.findall("atom:entry", ns):
-        entry_id = (entry.findtext("atom:id", "", ns) or "").strip()
-        title = (entry.findtext("atom:title", "", ns) or "").strip()
-        link_el = entry.find("atom:link", ns)
-        link = link_el.attrib.get("href", "").strip() if link_el is not None else ""
-        published_raw = (
-            entry.findtext("atom:published", "", ns)
-            or entry.findtext("atom:updated", "", ns)
-            or ""
-        ).strip()
-        published_at = parse_iso_datetime(published_raw) or datetime.now(timezone.utc)
-        content = (entry.findtext("atom:content", "", ns) or "").strip()
-
-        # Normalize Reddit ID (e.g. t3_abc123 -> reddit:abc123) so RSS and Arctic Shift share IDs.
-        short_id = entry_id.removeprefix("t3_")
-        match = re.search(r"/comments/([a-z0-9]+)/", link, re.IGNORECASE)
-        if match:
-            short_id = match.group(1).lower()
-        post_id = f"reddit:{short_id}" if short_id else f"url:{link}"
-
-        if title and link:
-            items.append(
-                FeedItem(
-                    post_id=post_id,
-                    title=title,
-                    url=link,
-                    source=source_name,
-                    published_at=published_at,
-                    snippet=strip_html(content)[:350],
-                )
-            )
-    return items
-
-
-def fetch_arctic_shift(source_name: str, url: str) -> list[FeedItem]:
-    raw = http_get_text(url, {"Accept": "application/json"})
-    payload = json.loads(raw)
+def parse_reddit_json_rows(source_name: str, payload: object) -> list[FeedItem]:
     rows = payload.get("data", []) if isinstance(payload, dict) else []
     items: list[FeedItem] = []
 
@@ -288,7 +257,12 @@ def fetch_arctic_shift(source_name: str, url: str) -> list[FeedItem]:
     return items
 
 
-def fetch_google_news_rss(source_name: str, url: str) -> list[FeedItem]:
+def fetch_reddit_archive_json(source_name: str, url: str) -> list[FeedItem]:
+    raw = http_get_text(url, {"Accept": "application/json"}, retries=2)
+    return parse_reddit_json_rows(source_name, json.loads(raw))
+
+
+def fetch_rss_feed(source_name: str, url: str) -> list[FeedItem]:
     xml_text = http_get_text(url, {"Accept": "application/rss+xml, application/xml, text/xml"})
     root = ET.fromstring(xml_text)
     items: list[FeedItem] = []
@@ -303,7 +277,7 @@ def fetch_google_news_rss(source_name: str, url: str) -> list[FeedItem]:
         if title and link:
             items.append(
                 FeedItem(
-                    post_id=f"gnews:{guid[:120]}",
+                    post_id=f"rss:{guid[:120]}",
                     title=title,
                     url=link,
                     source=source_name,
@@ -314,17 +288,34 @@ def fetch_google_news_rss(source_name: str, url: str) -> list[FeedItem]:
     return items
 
 
-def collect_items() -> tuple[list[FeedItem], int, int]:
+def collect_items(now: datetime) -> tuple[list[FeedItem], int, int]:
     """Fetch items from all sources; return deduplicated items plus (sources_ok, sources_failed)."""
     seen: dict[str, FeedItem] = {}
     sources_ok = 0
     sources_failed = 0
 
-    fetchers = [
-        *[(name, url, fetch_reddit_rss) for name, url in REDDIT_RSS_FEEDS],
-        *[(name, url, fetch_arctic_shift) for name, url in ARCTIC_SHIFT_FEEDS],
-        *[(name, url, fetch_google_news_rss) for name, url in GOOGLE_NEWS_RSS_FEEDS],
-    ]
+    after_ts = int((now - timedelta(days=2)).timestamp())
+
+    fetchers = []
+    for sub in SUBREDDITS:
+        fetchers.append(
+            (
+                f"r/{sub} (PullPush)",
+                f"https://api.pullpush.io/reddit/search/submission/?subreddit={sub}&size=25&after={after_ts}",
+                fetch_reddit_archive_json,
+            )
+        )
+        fetchers.append(
+            (
+                f"r/{sub} (Arctic Shift)",
+                f"https://arctic-shift.photon-reddit.com/api/posts/search?subreddit={sub}&limit=25&after={after_ts}",
+                fetch_reddit_archive_json,
+            )
+        )
+    for name, url in GOOGLE_NEWS_RSS_FEEDS:
+        fetchers.append((name, url, fetch_rss_feed))
+    for name, url in BING_NEWS_RSS_FEEDS:
+        fetchers.append((name, url, fetch_rss_feed))
 
     for name, url, fn in fetchers:
         try:
@@ -448,7 +439,7 @@ def main() -> int:
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(hours=args.lookback_hours)
 
-    items, sources_ok, sources_failed = collect_items()
+    items, sources_ok, sources_failed = collect_items(now)
     print(
         f"Collected {len(items)} unique items ({sources_ok} sources OK, {sources_failed} failed). "
         f"Cutoff: {cutoff.isoformat()}"
